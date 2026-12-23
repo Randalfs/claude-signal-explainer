@@ -2,18 +2,20 @@
 
 A tiny two-phase Claude wrapper for any signal-scoring system that wants an LLM in the loop without becoming an LLM system.
 
-- **Phase 1** takes a scored signal and returns a short, operator-facing rationale in 2-3 sentences. Runs on a fast model, rate-limited, TTL-cached, and safe to call from synchronous code. Designed to be dropped into the hot path just before a Telegram / Slack / email alert fires. If the model call fails or the rate-limit budget is exhausted, it returns `None` instead of blocking, so the alert still ships without an explanation.
+- **Phase 1** takes a scored signal and returns a short, operator-facing rationale in 2-3 sentences. Runs on a fast model, rate-limited, TTL-cached, and safe to call from synchronous code. Designed to be dropped into the hot path just before a Telegram / Slack / email alert fires. If the model call fails, takes more than 8 seconds or goes over the rate-limit budget, it returns `None`, so the alert still goes out without an explanation.
 - **Phase 2** takes a dataset dict and an optional instruction and returns a longer analysis on a bigger model. Built for after-the-fact review of many signals at once. Handles oversized inputs by hard-capping each named section of the dataset at a configurable character budget, so you can hand it 10 MB of trade history without blowing the context window.
 
 Zero dependencies beyond `aiohttp`. No SDK required — the module calls the Anthropic REST API directly, which keeps the surface small and the wire behaviour obvious.
 
 ## Why this exists
 
-I built the original of this module for the LLM-brain layer of a live crypto futures scanner. Every time the scanner fires a high-conviction signal, Phase 1 writes a two-sentence rationale into the Telegram alert next to the numeric score, so the operator can decide whether to act without having to reconstruct the scanner's reasoning from raw fields. Phase 2 runs on demand, chews through the accumulated trade history and adaptive signal weights, and returns a written report on where the scanner is well-calibrated and where it is not.
+I built the original of this module for a crypto futures scanner I ran between March and December 2026, with a break in the middle and almost always with simulated money. Every time the scanner fired a strong signal, Phase 1 wrote a two-sentence rationale into the Telegram alert next to the numeric score, so the operator could decide whether to act without having to reconstruct the scanner's reasoning from raw fields. Phase 2 ran on demand over the trade history and the signal weights, and returned a written report on where the scanner was well calibrated and where it was not.
+
+None of the scanner's strategies did better than luck, so I closed it in December 2026. This module does not depend on them.
 
 The design constraints that shaped this repo:
 
-- **Never block the hot path.** If Anthropic is slow, the operator alert must still ship on time. Every call has an explicit timeout and a rate-limit budget; if either trips, we return `None` and the caller keeps going.
+- **Never hold the alert for long.** If Anthropic is slow, the operator alert must still go out. Every call has an explicit timeout (8 seconds in Phase 1) and a rate-limit budget; if either trips, we return `None` and the caller keeps going.
 - **Never leak state into the model.** Rate limiting is per-process, cache is in-memory, no writes to disk.
 - **Be embeddable from sync code.** Bots and scanners tend to live in `while True:` loops that were never designed for `asyncio`. The public API is synchronous; the async loop is spawned in a worker thread so we do not have to negotiate with the host loop.
 - **Handle oversized inputs.** Real datasets are messy. Phase 2 lets you specify a per-section character budget so a single blob of raw JSON cannot break the request.
